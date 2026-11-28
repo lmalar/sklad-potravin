@@ -29,14 +29,75 @@
                 </select>
             </div>
 
-            <div class="col">
-                <input type="search" name="q" id="searchInput" value="{{ search_q or '' }}" class="form-control form-control-sm" placeholder="Hledat produkt, EAN nebo skupinu...">
+            <div class="col-12 col-sm">
+                <div class="input-group input-group-sm">
+                    <input type="search" name="q" id="searchInput" value="{{ search_q or '' }}" class="form-control form-control-sm" placeholder="Hledat produkt, EAN nebo skupinu...">
+                    <button type="button" class="btn btn-outline-success" id="scan-search-btn" title="Hledat naskenováním kódu" aria-label="Hledat naskenováním kódu">
+                        <i class="bi bi-upc-scan"></i>
+                    </button>
+                </div>
             </div>
 
-            <div class="col-auto">
-                <a href="{{ url_for('export_csv') }}" class="btn btn-outline-success btn-sm">CSV</a>
+            <div class="col-12 col-sm-auto">
+                <div class="d-flex gap-1">
+                    <a href="{{ url_for('export_csv') }}" class="btn btn-outline-success btn-sm">CSV</a>
+                    <a href="{{ url_for('backup_now') }}" class="btn btn-outline-secondary btn-sm" title="Vytvořit zálohu databáze">Záloha</a>
+                    <a href="{{ url_for('grouping') }}" class="btn btn-outline-primary btn-sm" title="Automaticky seskupit produkty">
+                        <i class="bi bi-diagram-3"></i>
+                    </a>
+                </div>
             </div>
         </form>
+
+        <div id="scan-search-reader" style="width:100%; max-width: 420px; margin: 1rem auto 0; display: none; border-radius: 12px; overflow: hidden;"></div>
+        <div id="scan-search-status" class="mt-3" style="display: none;"></div>
+    </div>
+</div>
+
+{% if message %}
+<div class="alert alert-{{ message_type or 'info' }} alert-dismissible fade show" role="alert">
+    {{ message }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Zavřít"></button>
+</div>
+{% endif %}
+
+<!-- Celkový souhrn + informace o záloze -->
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100 text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold text-success">{{ total_items }}</div>
+                <div class="small text-muted">položek</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100 text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold text-success">{{ total_units }}</div>
+                <div class="small text-muted">kusů celkem</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100 text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold">{{ locations|length }}</div>
+                <div class="small text-muted">skladů</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100 text-center">
+            <div class="card-body py-2">
+                <div class="fs-5 fw-bold text-success">
+                    {% if backup_count %}{{ last_backup[6:10] }}-{{ last_backup[10:12] }}-{{ last_backup[12:14] }}{% else %}—{% endif %}
+                </div>
+                <div class="small text-muted">
+                    {% if backup_count %}poslední záloha ({{ backup_count }}){% else %}žádná záloha{% endif %}
+                </div>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -71,10 +132,12 @@
                 <td>
                     <div class="d-flex align-items-center">
                         <form method="POST" action="{{ url_for('update_count', id=item.id, action='decrease') }}" class="m-0 count-form" data-id="{{ item.id }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-secondary px-2 py-0">-</button>
                         </form>
                         <span class="mx-2 fw-bold" id="count-{{ item.id }}">{{ item.count }}x</span>
                         <form method="POST" action="{{ url_for('update_count', id=item.id, action='increase') }}" class="m-0 count-form" data-id="{{ item.id }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-secondary px-2 py-0">+</button>
                         </form>
                         <span class="text-muted ms-2">
@@ -87,6 +150,7 @@
                 <td class="text-end text-nowrap">
                     <a href="{{ url_for('edit', id=item.id) }}" class="btn btn-sm btn-outline-primary">✏️</a>
                     <form method="POST" action="{{ url_for('delete', id=item.id) }}" class="d-inline m-0" onsubmit="return confirm('Smazat položku {{ item.name }}?');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-sm btn-outline-danger">🗑️</button>
                     </form>
                 </td>
@@ -103,6 +167,7 @@
 {% if selected_loc %}
 <div class="mt-4 text-end">
     <form method="POST" action="{{ url_for('delete_location') }}" onsubmit="return confirm('Opravdu chcete smazat celý sklad {{ selected_loc }} a všechny položky v něm?');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="location" value="{{ selected_loc }}">
         <button type="submit" class="btn btn-outline-danger btn-sm">Smazat sklad "{{ selected_loc }}"</button>
     </form>
@@ -163,9 +228,10 @@ document.querySelectorAll('.count-form').forEach(form => {
         e.preventDefault();
         const itemId = this.getAttribute('data-id');
         
+        const token = document.querySelector('meta[name="csrf-token"]').content;
         fetch(this.action, {
             method: 'POST',
-            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': token }
         })
         .then(res => res.json())
         .then(data => {
@@ -177,6 +243,8 @@ document.querySelectorAll('.count-form').forEach(form => {
                     const countSpan = document.getElementById('count-' + itemId);
                     if (countSpan) countSpan.innerText = data.count + 'x';
                 }
+            } else {
+                alert(data.error || 'Operace se nezdařila.');
             }
         })
         .catch(() => this.submit());
@@ -184,5 +252,104 @@ document.querySelectorAll('.count-form').forEach(form => {
 });
 
 document.addEventListener('DOMContentLoaded', filterTable);
+
+// --- Hledání skenováním čárového kódu ---
+(function () {
+    const btn = document.getElementById('scan-search-btn');
+    const readerDiv = document.getElementById('scan-search-reader');
+    const statusBox = document.getElementById('scan-search-status');
+    let scanner = null;
+    let lastCode = '';
+
+    function showStatus(type, html) {
+        statusBox.className = 'mt-3 alert alert-' + type;
+        statusBox.innerHTML = html;
+        statusBox.style.display = 'block';
+    }
+
+    function loadHtml5Qrcode() {
+        if (window.Html5Qrcode) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = 'https://unpkg.com/html5-qrcode';
+            s.onload = resolve;
+            s.onerror = reject;
+            document.head.appendChild(s);
+        });
+    }
+
+    function stopScanner() {
+        if (scanner) {
+            scanner.stop().then(() => { scanner.clear(); }).catch(() => {});
+            scanner = null;
+        }
+        readerDiv.style.display = 'none';
+        lastCode = '';
+    }
+
+    btn.addEventListener('click', () => {
+        if (scanner) { stopScanner(); return; }
+
+        readerDiv.style.display = 'block';
+        statusBox.style.display = 'none';
+        loadHtml5Qrcode().then(() => {
+            scanner = new Html5Qrcode('scan-search-reader');
+            return scanner.start(
+                { facingMode: 'environment' },
+                { fps: 10, qrbox: { width: 250, height: 150 } },
+                onScan,
+                () => {}
+            );
+        }).catch((err) => {
+            console.error(err);
+            readerDiv.style.display = 'none';
+            showStatus('warning', 'Kameru se nepodařilo spustit. Zkontrolujte oprávnění k fotoaparátu.');
+        });
+    });
+
+    function onScan(decodedText) {
+        const code = decodedText.trim();
+        if (!code || code === lastCode) return;
+        lastCode = code;
+        if (navigator.vibrate) navigator.vibrate(200);
+        stopScanner();
+
+        fetch('/api/find_in_stock/' + encodeURIComponent(code))
+            .then(r => r.json())
+            .then(data => {
+                if (data.found) {
+                    // Zvýrazní všechny odpovídající řádky a odscrolluje k prvnímu
+                    document.querySelectorAll('#inventoryTable tbody tr.item-row').forEach(row => {
+                        row.classList.remove('table-success', 'scan-highlight');
+                    });
+                    const ids = data.items.map(i => i.id);
+                    let firstRow = null;
+                    ids.forEach(id => {
+                        const row = document.getElementById('row-' + id);
+                        if (row) {
+                            row.classList.add('table-success', 'scan-highlight');
+                            if (!firstRow) firstRow = row;
+                        }
+                    });
+                    if (firstRow) firstRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+                    const lines = data.items.map(i =>
+                        `<li><strong>${escapeHtml(i.name)}</strong> – ${escapeHtml(i.location)}, ${i.count}x ${escapeHtml(i.package_size ? i.package_size + ' ' + i.unit : i.unit)}${i.expiration ? ', exp. ' + escapeHtml(i.expiration) : ''}</li>`
+                    ).join('');
+                    showStatus('success', `<strong>Nalezeno ve skladu (${data.items.length}):</strong><ul class="mb-0 mt-1">${lines}</ul>`);
+                } else {
+                    showStatus('warning', escapeHtml(data.message || 'Produkt ve skladu není.') +
+                        ` <a href="/add?barcode=${encodeURIComponent(code)}" class="alert-link">Přidat ho do skladu</a>.`);
+                }
+            })
+            .catch(() => showStatus('danger', 'Chyba při hledání ve skladu. Zkuste to znovu.'));
+    }
+
+    function escapeHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+})();
 </script>
 {% endblock %}

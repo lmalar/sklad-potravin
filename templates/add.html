@@ -19,6 +19,35 @@
                 <button type="button" class="btn btn-outline-danger mt-3" id="stop-camera-btn" style="display: none;">
                     Zavřít kameru
                 </button>
+
+                <div id="lookup-status" class="alert mt-3 mb-0 text-start" style="display: none;" role="status"></div>
+
+                <!-- Kód už je ve skladu: nabídka přičtení kusů / otevření položky -->
+                <div id="in-stock-box" class="card mt-3 text-start" style="display: none;">
+                    <div class="card-body">
+                        <h6 class="card-title mb-2">
+                            <i class="bi bi-check-circle text-success me-1"></i>
+                            Tento kód už ve skladu máte
+                        </h6>
+                        <div id="in-stock-list" class="small mb-3"></div>
+                        <div class="row g-2 align-items-end">
+                            <div class="col-5 col-sm-3">
+                                <label class="form-label small mb-1">Přidat kusů</label>
+                                <input type="number" min="1" max="999" value="1" class="form-control form-control-sm" id="in-stock-amount">
+                            </div>
+                            <div class="col-7 col-sm-4">
+                                <label class="form-label small mb-1">Nová expirace</label>
+                                <input type="month" class="form-control form-control-sm" id="in-stock-exp">
+                            </div>
+                            <div class="col-12 col-sm-auto">
+                                <button type="button" class="btn btn-success btn-sm" id="in-stock-add">
+                                    <i class="bi bi-plus-circle me-1"></i> Přidat kusy k existující
+                                </button>
+                            </div>
+                        </div>
+                        <div id="in-stock-actions" class="mt-2 small"></div>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -26,11 +55,12 @@
             <div class="card-body">
                 <h4 class="card-title mb-4">Údaje o produktu</h4>
                 <form method="POST" action="{{ url_for('add') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     
                     <div class="mb-3">
                         <label class="form-label">Čárový kód (EAN)</label>
                         <div class="input-group">
-                            <input type="text" class="form-control" id="barcode" name="barcode" placeholder="Např. 859123456789">
+                            <input type="text" class="form-control" id="barcode" name="barcode" placeholder="Např. 859123456789" value="{{ prefill_barcode or '' }}">
                             <button class="btn btn-outline-secondary" type="button" id="btn-fetch">Najít v databázi</button>
                         </div>
                     </div>
@@ -208,18 +238,28 @@
         let oldText = btn.innerText;
         btn.innerText = "Hledám...";
         btn.disabled = true;
+        hideLookupStatus();
 
-        fetch('/api/lookup/' + barcode)
-            .then(response => response.json())
-            .then(data => {
-                if(data.found && data.name) {
-                    document.getElementById('name').value = data.name;
+        let hasStock = false;
+
+        fetch('/api/lookup/' + encodeURIComponent(barcode))
+            .then(response => response.json().then(body => ({ status: response.status, body })))
+            .then(({ status, body }) => {
+                if (body.in_stock && body.in_stock.length) {
+                    renderInStock(body.in_stock);
+                    hasStock = true;
+                } else {
+                    hideInStock();
+                    hasStock = false;
+                }
+                if (body.found && body.name) {
+                    document.getElementById('name').value = body.name;
                     
-                    if(data.category) setSelectOrNew('category_select', 'category_new', data.category);
-                    if(data.group) setSelectOrNew('group_select', 'group_new', data.group);
+                    if(body.category) setSelectOrNew('category_select', 'category_new', body.category);
+                    if(body.group) setSelectOrNew('group_select', 'group_new', body.group);
                     
-                    if(data.raw_quantity) {
-                        let q = data.raw_quantity.replace(',', '.').trim();
+                    if(body.raw_quantity) {
+                        let q = body.raw_quantity.replace(',', '.').trim();
                         let match = q.match(/^([\d.]+)\s*([a-zA-Z]+)$/);
                         if(match) {
                             document.querySelector('input[name="package_size"]').value = match[1];
@@ -230,18 +270,150 @@
                             document.querySelector('input[name="package_size"]').value = q.replace(/[^0-9.]/g, '');
                         }
                     }
+                    if (body.package_size && !body.raw_quantity) {
+                        document.querySelector('input[name="package_size"]').value = body.package_size;
+                        if (body.unit) document.querySelector('select[name="unit"]').value = body.unit;
+                    }
+
+                    if (body.source === 'local') {
+                        showLookupStatus('info', 'Kód nalezen v lokální paměti aplikace – údaje doplněny okamžitě, bez internetu.');
+                    } else {
+                        showLookupStatus('success', 'Produkt nalezen v databázi Open Food Facts.');
+                    }
                 } else {
-                    alert("Nenalezeno v databázi. Zadejte údaje ručně.");
+                    const message = body.message || 'Produkt nebyl nalezen. Zadejte údaje ručně.';
+                    showLookupStatus(status >= 500 ? 'danger' : 'warning', message);
                 }
             })
             .catch(err => {
                 console.error(err);
-                alert("Chyba při komunikaci s databází.");
+                showLookupStatus('danger', 'Chyba při komunikaci se serverem. Zkontrolujte připojení a zkuste to znovu, nebo produkt zadejte ručně.');
             })
             .finally(() => {
                 btn.innerText = oldText;
                 btn.disabled = false;
             });
+    }
+
+    let currentStock = [];
+    let currentBarcode = '';
+
+    function renderInStock(items) {
+        currentStock = items;
+        const box = document.getElementById('in-stock-box');
+        const list = document.getElementById('in-stock-list');
+        const actions = document.getElementById('in-stock-actions');
+        list.innerHTML = items.map(i => {
+            const size = i.package_size ? ` · ${i.package_size} ${i.unit}` : ` · ${i.unit}`;
+            const exp = i.expiration ? ` · exp. <strong>${i.expiration}</strong>` : '';
+            return `<div>${i.count}x ve skladu <strong>${escapeHtml(i.location)}</strong>${size}${exp}</div>`;
+        }).join('');
+        actions.innerHTML = items.map(i =>
+            `<a href="/edit/${i.id}" class="me-2">Otevřít „${escapeHtml(i.name)}" (${escapeHtml(i.location)})</a>`
+        ).join('');
+        // Defaultně nabídneme nejnovější expiraci nebo měsíc aktuální
+        const withExp = items.filter(i => i.expiration);
+        document.getElementById('in-stock-exp').value = '';
+        box.style.display = 'block';
+    }
+
+    function hideInStock() {
+        document.getElementById('in-stock-box').style.display = 'none';
+        currentStock = [];
+    }
+
+    document.getElementById('in-stock-add').addEventListener('click', function () {
+        if (!currentStock.length) return;
+        const target = currentStock[0];  // nejstarší expirace
+        const amount = parseInt(document.getElementById('in-stock-amount').value || '1', 10);
+        const exp = document.getElementById('in-stock-exp').value;
+        const btn = this;
+        btn.disabled = true;
+        const old = btn.innerHTML;
+        btn.innerHTML = 'Ukládám…';
+
+        fetch('/api/add_pieces/' + target.id, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
+            },
+            body: JSON.stringify({ amount: amount, expiration: exp })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                target.count = data.count;
+                if (data.expiration) target.expiration = data.expiration;
+                renderInStock(currentStock);
+                showLookupStatus('success',
+                    `Přidáno ${amount}x k „${escapeHtml(target.name)}" – nyní ${data.count}x ve skladu ` +
+                    `(${escapeHtml(target.location)}). Celkem nic dalšího neukládáte.`, true);
+                // Formulář pro novou položku vyčistíme, aby náhodou nevznikla duplicita
+                document.getElementById('name').value = '';
+            } else {
+                showLookupStatus('warning', data.message || 'Nepodařilo se přidat kusy.');
+            }
+        })
+        .catch(() => showLookupStatus('danger', 'Chyba při ukládání. Zkuste to znovu.'))
+        .finally(() => { btn.disabled = false; btn.innerHTML = old; });
+    });
+
+    function escapeHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function showLookupStatus(type, text, isHtml) {
+        const box = document.getElementById('lookup-status');
+        box.className = 'alert alert-' + type + ' mt-3 mb-0 text-start';
+        if (isHtml) box.innerHTML = text;
+        else box.textContent = text;
+        box.style.display = 'block';
+    }
+
+    function hideLookupStatus() {
+        document.getElementById('lookup-status').style.display = 'none';
+    }
+
+    // Lokální naučení kódu: jakmile je vyplněný EAN i název, uloží se do paměti aplikace.
+    // Funguje i bez odeslání formuláře (např. když uživatel váhá se skladem).
+    const barcodeInput = document.getElementById('barcode');
+    const nameInput = document.getElementById('name');
+
+    function learnBarcode() {
+        const barcode = barcodeInput.value.trim();
+        const name = nameInput.value.trim();
+        if (barcode.length < 6 || !name) return;
+        const category = document.getElementById('category_select').value;
+        const group = document.getElementById('group_select').value;
+        const ps = document.querySelector('input[name="package_size"]').value;
+        const unit = document.querySelector('select[name="unit"]').value;
+
+        fetch('/api/remember', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
+            },
+            body: JSON.stringify({
+                barcode: barcode, name: name,
+                category: category === '_NEW_' ? '' : category,
+                group: group === '_NEW_' ? '' : group,
+                package_size: ps, unit: unit
+            })
+        }).catch(err => console.log('Naučení kódu se nepovedlo:', err));
+    }
+
+    nameInput.addEventListener('change', learnBarcode);
+    barcodeInput.addEventListener('change', () => { hideLookupStatus(); });
+
+    // Pokud byl kód předvyplněn z jiné stránky (např. hledání skenem), hned ho dohledej.
+    if (barcodeInput.value.trim().length >= 6) {
+        fetchProductData(barcodeInput.value.trim());
     }
 </script>
 {% endblock %}

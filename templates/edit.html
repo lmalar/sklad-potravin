@@ -6,10 +6,21 @@
             <div class="card-body">
                 <h4 class="card-title mb-4">Upravit produkt</h4>
                 <form method="POST" action="{{ url_for('edit', id=item.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     
                     <div class="mb-3">
                         <label class="form-label">Čárový kód (EAN)</label>
                         <input type="text" class="form-control" name="barcode" value="{{ item.barcode or '' }}">
+                    </div>
+
+                    <div class="mb-3 d-none" id="rename-same-wrap">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="rename_same_ean" value="1" id="rename_same_ean" checked>
+                            <label class="form-check-label small" for="rename_same_ean">
+                                Přejmenovat i <strong>další položky se stejným EAN</strong>
+                                a uložit nový název pro budoucí skenování
+                            </label>
+                        </div>
                     </div>
 
                     <div class="mb-3">
@@ -109,5 +120,20 @@
     toggleNewField('location_select', 'location_new', true);
     toggleNewField('category_select', 'category_new', true);
     toggleNewField('group_select', 'group_new', true);
+
+    // Zaškrtávátko "přejmenovat i ostatní se stejným EAN" zobrazit jen tehdy,
+    // když má položka kód a uživatel název změnil.
+    (function () {
+        const origName = {{ item.name | tojson }};
+        const barcode = {{ (item.barcode or '') | tojson }};
+        if (!barcode) return;
+        const wrap = document.getElementById('rename-same-wrap');
+        const nameInput = document.querySelector('input[name="name"]');
+        // Viditelné jen když se název od původního liší
+        wrap.classList.toggle('d-none', nameInput.value.trim() === origName);
+        nameInput.addEventListener('input', () => {
+            wrap.classList.toggle('d-none', nameInput.value.trim() === origName);
+        });
+    })();
 </script>
 {% endblock %}
