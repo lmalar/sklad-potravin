@@ -1,11 +1,21 @@
-version: '3.8'
-
 services:
-  sklad_app:
+  sklad:
     build: .
     container_name: muj_sklad
     ports:
-      - "5000:5000"
+      - "5000:80"
     volumes:
       - ./data:/app/data
+      - ./backups:/app/backups
+    environment:
+      - SECRET_KEY=zde-vlozte-nahodny-dlouhy-retezec
+      - PORT=80
+      # Zálohy: kolik jich držet a jak dlouho (dny). 0 = bez omezení stáří.
+      - BACKUP_KEEP_COUNT=30
+      - BACKUP_KEEP_DAYS=0
+      # Časová zóna (ovlivňuje barvy expirace a názvy záloh)
+      - APP_TIMEZONE=Europe/Prague
+      - TZ=Europe/Prague
+      # Kolik měsíců předem svítí položka žlutě („brzy vyprší")
+      - EXPIRY_WARN_MONTHS=1
     restart: unless-stopped
